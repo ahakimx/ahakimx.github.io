@@ -104,6 +104,8 @@ Always confirm this mapping on a real log before trusting it: <code>awk '{print 
 | Filter rows by a condition | `awk -F: '$3 >= 1000 {print $1}' /etc/passwd` |
 | Print a line range | `sed -n '10,20p' file` |
 | Replace in place, keeping a backup | `sed -i.bak 's/old/new/g' file` |
+| Strip everything up to a key | `sed 's/.*msg=//' app.log` |
+| Print only one key's value | `sed -n 's/.*msg="\([^"]*\)".*/\1/p' app.log` |
 | Squeeze repeated spaces | `tr -s ' ' < file` |
 | Run a command per input line | <code>cat hosts.txt &#124; xargs -r -n1 ping -c1</code> |
 | Pull fields from JSON | `jq -r '.items[].metadata.name' pods.json` |
@@ -142,6 +144,68 @@ p95 latency with the nearest-rank method: sort the values, then take the value a
 <details class="lab-fold"><summary><span class="lab-fold__title">Expected output</span><small>1 lines</small></summary><div class="lab-fold__body">
 <div class="lab-term"><div class="lab-term__bar"><i></i><i></i><i></i><span>output</span><em>text</em></div><div class="lab-term__body"><span class="ln">p95&#32;=&#32;1226ms</span></div></div>
 </div></details>
+
+### Extract fields from key=value logs
+
+Application logs often look like `level=ERROR svc=orders msg="redis timeout after 1500ms"`. Counting messages means cutting away everything except the value you care about, and `sed` does that well. Create a small sample:
+
+<div class="lab-term"><div class="lab-term__bar"><i></i><i></i><i></i><span>~/practice</span><em>bash</em></div><div class="lab-term__body"><span class="ln">cat&#32;&gt;&#32;app.log&#32;&lt;&lt;'EOF'</span><span class="ln"><span class="bad">2026-12-08T10:03:01Z&#32;level=ERROR&#32;svc=orders&#32;req_id=a1&#32;msg=&quot;redis&#32;timeout&#32;after&#32;1500ms&quot;</span></span><span class="ln">2026-12-08T10:03:02Z&#32;level=INFO&#32;svc=orders&#32;req_id=a2&#32;msg=&quot;order&#32;created&quot;</span><span class="ln"><span class="bad">2026-12-08T10:03:04Z&#32;level=ERROR&#32;svc=orders&#32;req_id=a3&#32;msg=&quot;redis&#32;timeout&#32;after&#32;1500ms&quot;</span></span><span class="ln">2026-12-08T10:03:05Z&#32;level=WARN&#32;svc=cart&#32;req_id=a4&#32;msg=&quot;slow&#32;query&#32;took&#32;1.2s&quot;</span><span class="ln"><span class="bad">2026-12-08T10:03:07Z&#32;level=ERROR&#32;svc=orders&#32;req_id=a5&#32;msg=&quot;upstream&#32;connect&#32;error&quot;&#32;retry=2</span></span><span class="ln"><span class="bad">2026-12-08T10:03:09Z&#32;level=ERROR&#32;svc=orders&#32;req_id=a6&#32;msg=&quot;redis&#32;timeout&#32;after&#32;1500ms&quot;</span></span><span class="ln">2026-12-08T10:03:11Z&#32;level=INFO&#32;svc=cart&#32;req_id=a7&#32;msg=&quot;cart&#32;updated&quot;</span><span class="ln">EOF</span></div></div>
+
+**Step 1: strip everything up to the key.** `.*msg=` matches from the start of the line through `msg=`, and replacing it with nothing leaves only what comes after:
+
+<div class="lab-term"><div class="lab-term__bar"><i></i><i></i><i></i><span>~/practice</span><em>bash</em></div><div class="lab-term__body"><span class="ln"><span class="bad">grep&#32;&quot;level=ERROR&quot;&#32;app.log&#32;&#124;&#32;sed&#32;'s/.*msg=//'</span></span></div></div>
+
+<details class="lab-fold"><summary><span class="lab-fold__title">Expected output</span><small>4 lines</small></summary><div class="lab-fold__body">
+<div class="lab-term"><div class="lab-term__bar"><i></i><i></i><i></i><span>output</span><em>text</em></div><div class="lab-term__body"><span class="ln">&quot;redis&#32;timeout&#32;after&#32;1500ms&quot;</span><span class="ln">&quot;redis&#32;timeout&#32;after&#32;1500ms&quot;</span><span class="ln"><span class="bad">&quot;upstream&#32;connect&#32;error&quot;&#32;retry=2</span></span><span class="ln">&quot;redis&#32;timeout&#32;after&#32;1500ms&quot;</span></div></div>
+</div></details>
+
+Quick and often enough, but the quotes are still there, and on the third line the field after `msg` (`retry=2`) came along too.
+
+**Step 2: remove the quotes too.** Two substitutions separated by `;`: the first strips through `msg="`, the second removes a quote at the end of the line (`$`):
+
+<div class="lab-term"><div class="lab-term__bar"><i></i><i></i><i></i><span>~/practice</span><em>bash</em></div><div class="lab-term__body"><span class="ln"><span class="bad">grep&#32;&quot;level=ERROR&quot;&#32;app.log&#32;&#124;&#32;sed&#32;'s/.*msg=&quot;//;&#32;s/&quot;$//'</span></span></div></div>
+
+<details class="lab-fold"><summary><span class="lab-fold__title">Expected output</span><small>4 lines</small></summary><div class="lab-fold__body">
+<div class="lab-term"><div class="lab-term__bar"><i></i><i></i><i></i><span>output</span><em>text</em></div><div class="lab-term__body"><span class="ln">redis&#32;timeout&#32;after&#32;1500ms</span><span class="ln">redis&#32;timeout&#32;after&#32;1500ms</span><span class="ln"><span class="bad">upstream&#32;connect&#32;error&quot;&#32;retry=2</span></span><span class="ln">redis&#32;timeout&#32;after&#32;1500ms</span></div></div>
+</div></details>
+
+Clean, except for the line where `msg` is not the last field: there the closing quote is not at the end of the line, so the second substitution does not match.
+
+**Step 3: capture only the value (works wherever the key is).** Match the whole line, capture what sits between the quotes with `\(...\)`, and replace the line with the capture `\1`. `-n` turns off automatic printing and `p` prints only lines where the substitution happened, so lines without `msg=` disappear instead of passing through unchanged:
+
+<div class="lab-term"><div class="lab-term__bar"><i></i><i></i><i></i><span>~/practice</span><em>bash</em></div><div class="lab-term__body"><span class="ln"><span class="bad">grep&#32;&quot;level=ERROR&quot;&#32;app.log&#32;&#124;&#32;sed&#32;-n&#32;'s/.*msg=&quot;\([^&quot;]*\)&quot;.*/\1/p'</span></span></div></div>
+
+<details class="lab-fold"><summary><span class="lab-fold__title">Expected output</span><small>4 lines</small></summary><div class="lab-fold__body">
+<div class="lab-term"><div class="lab-term__bar"><i></i><i></i><i></i><span>output</span><em>text</em></div><div class="lab-term__body"><span class="ln">redis&#32;timeout&#32;after&#32;1500ms</span><span class="ln">redis&#32;timeout&#32;after&#32;1500ms</span><span class="ln"><span class="bad">upstream&#32;connect&#32;error</span></span><span class="ln">redis&#32;timeout&#32;after&#32;1500ms</span></div></div>
+</div></details>
+
+`[^"]*` means "any characters except a quote", so the capture stops at the closing quote no matter what follows it. Now the usual count works:
+
+<div class="lab-term"><div class="lab-term__bar"><i></i><i></i><i></i><span>~/practice</span><em>bash</em></div><div class="lab-term__body"><span class="ln"><span class="bad">grep&#32;&quot;level=ERROR&quot;&#32;app.log&#32;&#124;&#32;sed&#32;-n&#32;'s/.*msg=&quot;\([^&quot;]*\)&quot;.*/\1/p'&#32;&#124;&#32;sort&#32;&#124;&#32;uniq&#32;-c&#32;&#124;&#32;sort&#32;-rn</span></span></div></div>
+
+<details class="lab-fold"><summary><span class="lab-fold__title">Expected output</span><small>2 lines</small></summary><div class="lab-fold__body">
+<div class="lab-term"><div class="lab-term__bar"><i></i><i></i><i></i><span>output</span><em>text</em></div><div class="lab-term__body"><span class="ln">&#32;&#32;&#32;&#32;&#32;&#32;3&#32;redis&#32;timeout&#32;after&#32;1500ms</span><span class="ln"><span class="bad">&#32;&#32;&#32;&#32;&#32;&#32;1&#32;upstream&#32;connect&#32;error</span></span></div></div>
+</div></details>
+
+The same pattern works for any key. Values without spaces don't need quotes, so match "anything except a space" instead:
+
+| I want… | Command |
+|---|---|
+| Count per level | `sed -n 's/.*level=\([A-Z]*\).*/\1/p' app.log` then `sort`, `uniq -c` |
+| Requests of one ID | `grep "req_id=a5" app.log` |
+| A value without quotes | `sed -n 's/.* svc=\([^ ]*\).*/\1/p' app.log` |
+| Two fields at once (extended regex) | `sed -E -n 's/.*svc=([^ ]+).*msg="([^"]*)".*/\1: \2/p' app.log` |
+| The `grep` alternative | `grep -o 'msg="[^"]*"' app.log` then `cut -d'"' -f2` |
+
+Two fields at once tells you which service produces which error:
+
+<div class="lab-term"><div class="lab-term__bar"><i></i><i></i><i></i><span>~/practice</span><em>bash</em></div><div class="lab-term__body"><span class="ln">sed&#32;-E&#32;-n&#32;'s/.*svc=([^&#32;]+).*msg=&quot;([^&quot;]*)&quot;.*/\1:&#32;\2/p'&#32;app.log&#32;&#124;&#32;sort&#32;&#124;&#32;uniq&#32;-c&#32;&#124;&#32;sort&#32;-rn</span></div></div>
+
+<details class="lab-fold"><summary><span class="lab-fold__title">Expected output</span><small>5 lines</small></summary><div class="lab-fold__body">
+<div class="lab-term"><div class="lab-term__bar"><i></i><i></i><i></i><span>output</span><em>text</em></div><div class="lab-term__body"><span class="ln">&#32;&#32;&#32;&#32;&#32;&#32;3&#32;orders:&#32;redis&#32;timeout&#32;after&#32;1500ms</span><span class="ln"><span class="bad">&#32;&#32;&#32;&#32;&#32;&#32;1&#32;orders:&#32;upstream&#32;connect&#32;error</span></span><span class="ln">&#32;&#32;&#32;&#32;&#32;&#32;1&#32;orders:&#32;order&#32;created</span><span class="ln">&#32;&#32;&#32;&#32;&#32;&#32;1&#32;cart:&#32;slow&#32;query&#32;took&#32;1.2s</span><span class="ln">&#32;&#32;&#32;&#32;&#32;&#32;1&#32;cart:&#32;cart&#32;updated</span></div></div>
+</div></details>
+
+With `-E` (extended regex), groups are plain `( )` instead of `\( \)` and `+` works without a backslash. `.*` is greedy: if a key appears twice in a line, `s/.*msg=//` strips through the **last** occurrence. When the log is JSON instead of key=value, use `jq -r '.msg'` rather than `sed`.
 
 ## 5. Permissions and ownership
 
